@@ -1,0 +1,53 @@
+name: Build BE-Structural
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK r28c
+        run: |
+          echo "y" | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager "ndk;28.0.12433566"
+          echo "NDK_PATH=$ANDROID_SDK_ROOT/ndk/28.0.12433566" >> $GITHUB_ENV
+
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$NDK_PATH/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --target BEStructural -j$(nproc)
+
+      - name: Package .levipack
+        run: |
+          mkdir -p release
+          python3 scripts/package.py \
+            build/libBEStructural.so \
+            manifest.json \
+            release/BE-Structural.levipack
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BE-Structural
+          path: release/BE-Structural.levipack
+          retention-days: 30
