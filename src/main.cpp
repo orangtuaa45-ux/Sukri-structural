@@ -280,6 +280,16 @@ private:
       hologram::setOpacity(opacity_ / 100.0f);
       saveSettingsLocked();
       return;  // no page change needed while the slider is dragged
+    } else if (key == "autoplace") {
+      autoPlaceOn_ = value == "true" || value == "1";
+      easyplace::setAutoPlace(autoPlaceOn_);
+      saveSettingsLocked();
+      return;
+    } else if (key == "autoplace_speed") {
+      autoPlaceSpeed_ = std::clamp(std::atoi(std::string(value).c_str()), 1, 64);
+      easyplace::setAutoPlaceSpeed(autoPlaceSpeed_);
+      saveSettingsLocked();
+      return;
     } else {
       return;
     }
@@ -358,38 +368,44 @@ private:
     using N = mm::ConfigNodeV2;
     using T = mm::ConfigControlTypeV2;
     auto flag = [](bool on) { return on ? "true" : "false"; };
-    schema.node(N{.id = "lock", .key = "lock", .category = "settings", .title = "Lock placement",
-                  .description = "Stops moving, rotating and mirroring the structure. Also the padlock on the panel.",
-                  .section = "Placement", .type = T::Toggle, .defaultValue = "false", .currentValue = flag(locked_),
-                  .hasCurrentValue = true});
-    schema.node(N{.id = "autolock", .key = "autolock", .category = "settings", .title = "Auto-lock",
-                  .description = "Lock the placement by itself once this much of the structure is built.",
-                  .section = "Placement", .type = T::Toggle, .defaultValue = "true",
+    schema.node(N{.id = "lock", .key = "lock", .category = "settings",
+                  .title = "Kunci posisi hologram",
+                  .description = "Blokir semua perpindahan, rotasi, dan mirror. Sama dengan ikon gembok di panel.",
+                  .section = "Posisi", .type = T::Toggle, .defaultValue = "false",
+                  .currentValue = flag(locked_), .hasCurrentValue = true});
+    schema.node(N{.id = "autolock", .key = "autolock", .category = "settings",
+                  .title = "Kunci otomatis",
+                  .description = "Posisi dikunci sendiri setelah sekian persen struktur selesai dibangun.",
+                  .section = "Posisi", .type = T::Toggle, .defaultValue = "true",
                   .currentValue = flag(autoLockOn_), .hasCurrentValue = true});
-    schema.node(N{.id = "autolock_pct", .key = "autolock_pct", .category = "settings", .title = "Auto-lock at",
-                  .section = "Placement", .type = T::SliderInt, .defaultValue = "10",
-                  .currentValue = std::to_string(autoLockPct_), .hasCurrentValue = true, .minValue = "1",
-                  .maxValue = "100", .step = "1", .unit = "%",
+    schema.node(N{.id = "autolock_pct", .key = "autolock_pct", .category = "settings",
+                  .title = "Kunci otomatis setelah",
+                  .section = "Posisi", .type = T::SliderInt, .defaultValue = "10",
+                  .currentValue = std::to_string(autoLockPct_), .hasCurrentValue = true,
+                  .minValue = "1", .maxValue = "100", .step = "1", .unit = "%",
                   .visibleWhen = {{.key = "autolock", .op = mm::ConfigConditionOpV2::Truthy}}});
-    schema.node(N{.id = "remember", .key = "remember", .category = "settings", .title = "Remember placement",
-                  .description = "Bring the structure back where it was when the game restarts or you rejoin.",
-                  .section = "Placement", .type = T::Toggle, .defaultValue = "true",
+    schema.node(N{.id = "remember", .key = "remember", .category = "settings",
+                  .title = "Ingat posisi terakhir",
+                  .description = "Posisi dan struktur dikembalikan saat game restart atau masuk world lagi.",
+                  .section = "Posisi", .type = T::Toggle, .defaultValue = "true",
                   .currentValue = flag(rememberOn_), .hasCurrentValue = true});
-    schema.node(N{.id = "lookat", .key = "lookat", .category = "settings", .title = "Look-at info",
-                  .description = "Name the block under the crosshair, and what the structure wants in its place.",
-                  .type = T::Toggle, .defaultValue = "true", .currentValue = flag(lookOn_), .hasCurrentValue = true});
+    schema.node(N{.id = "lookat", .key = "lookat", .category = "settings",
+                  .title = "Info blok yang dilihat",
+                  .description = "Tampilkan nama blok yang ada di bawah crosshair, dan blok apa yang struktur butuhkan di sana.",
+                  .type = T::Toggle, .defaultValue = "true",
+                  .currentValue = flag(lookOn_), .hasCurrentValue = true});
     if (loadedName_.empty()) return;
     static constexpr const char *kAxes[][2] = {{"origin_x", "X"}, {"origin_y", "Y"}, {"origin_z", "Z"}};
     for (int k = 0; k < 3; ++k)
-      schema.node(N{.id = kAxes[k][0], .key = kAxes[k][0], .category = "settings", .title = kAxes[k][1],
-                    .description = k == 0 ? "World position of the structure's corner. Type a number to move it there."
-                                          : "",
-                    .section = "Location", .type = T::Text, .currentValue = std::to_string(origin_[k]),
+      schema.node(N{.id = kAxes[k][0], .key = kAxes[k][0], .category = "settings",
+                    .title = kAxes[k][1],
+                    .description = k == 0 ? "Koordinat dunia pojok struktur. Ketik angka untuk pindahkan langsung." : "",
+                    .section = "Koordinat", .type = T::Text,
+                    .currentValue = std::to_string(origin_[k]),
                     .hasCurrentValue = true, .placeholder = "0", .maxLength = 9, .disabled = locked_});
   }
 
-  // The Help tab: one Info row per topic (the launcher caps a description at 1024 characters).
-  static void addHelpNodes(mm::ConfigSchemaBuilder &schema) {
+  void addHelpNodes(mm::ConfigSchemaBuilder &schema) {
     using N = mm::ConfigNodeV2;
     static constexpr const char *kTopics[][2] = {
         {"Getting started",
@@ -535,98 +551,193 @@ private:
     using N = mm::ConfigNodeV2;
     using T = mm::ConfigControlTypeV2;
     mm::ConfigSchemaBuilder schema;
-    schema.category("main", "BE-Structural").defaultCategory("main");
-    if (hologramOk_ && easyPlaceOk_) schema.category("easyplace", "Easy Place");
-    if (!loadedName_.empty()) {
-      if (hologramOk_) schema.category("place", "Placement & Layers");
-      schema.category("materials", "Materials");
-    }
-    schema.category("settings", "Settings");
-    schema.category("help", "Help");
 
-    schema.node(N{.id = "import", .key = "import", .category = "main", .title = "Import structure",
-                  .description = "Pick a .mcstructure file, or a Java .litematic to convert, from your phone.", .type = T::Button});
+    // === Tab struktur utama ===
+    schema.category("main", "Structural").defaultCategory("main");
 
-    N file{.id = "file", .key = "file", .category = "main", .title = "Structure", .type = T::Choice,
-           .choiceStyle = mm::ConfigChoiceStyleV2::Dropdown, .currentValue = loadedName_, .hasCurrentValue = true};
+    // Auto Place — fitur baru antara Easy Place dan Hologram
+    if (hologramOk_ && easyPlaceOk_)
+      schema.category("autoplace", "Auto Place");
+
+    // Easy Place
+    if (hologramOk_ && easyPlaceOk_)
+      schema.category("easyplace", "Easy Place");
+
+    // Placement & Layer
+    if (!loadedName_.empty() && hologramOk_)
+      schema.category("place", "Pindah & Layer");
+
+    // Material
+    if (!loadedName_.empty())
+      schema.category("materials", "Material");
+
+    schema.category("settings", "Pengaturan");
+    schema.category("help", "Panduan");
+
+    // ── Structural tab ──────────────────────────────────────────
+    schema.node(N{.id = "import", .key = "import", .category = "main",
+                  .title = "Muat Struktur",
+                  .description = "Pilih file .mcstructure atau .litematic dari penyimpanan kamu.",
+                  .type = T::Button});
+
+    N file{.id = "file", .key = "file", .category = "main",
+           .title = "Struktur aktif", .type = T::Choice,
+           .choiceStyle = mm::ConfigChoiceStyleV2::Dropdown,
+           .currentValue = loadedName_, .hasCurrentValue = true};
     for (const auto &f : files_) file.options.push_back({.value = f, .label = f});
-    if (files_.empty()) file.description = "Import a structure to get started.";
+    if (files_.empty()) file.description = "Belum ada struktur. Muat dulu lewat tombol di atas.";
     schema.node(std::move(file));
 
     if (hologramOk_) {
-      schema.node(N{.id = "hologram", .key = "hologram", .category = "main", .title = "Show hologram",
-                    .type = T::Toggle, .defaultValue = "true", .currentValue = hologramOn_ ? "true" : "false",
+      schema.node(N{.id = "hologram", .key = "hologram", .category = "main",
+                    .title = "Tampilkan hologram",
+                    .type = T::Toggle, .defaultValue = "true",
+                    .currentValue = hologramOn_ ? "true" : "false",
                     .hasCurrentValue = true});
-      schema.node(N{.id = "textured", .key = "textured", .category = "main", .title = "Real block textures (experimental)",
-                    .description = "Draw the ghost blocks near you (about 8 blocks) with the game's own models and "
-                                   "textures. Turn off if anything looks wrong.",
-                    .type = T::Toggle, .defaultValue = "false", .currentValue = texturedOn_ ? "true" : "false",
+
+      schema.node(N{.id = "textured", .key = "textured", .category = "main",
+                    .title = "Tekstur blok asli (eksperimental)",
+                    .description = "Blok di dekat kamu (sekitar 8 blok) tampil dengan model dan tekstur asli game. "
+                                   "Matikan jika tampilan kacau.",
+                    .type = T::Toggle, .defaultValue = "false",
+                    .currentValue = texturedOn_ ? "true" : "false",
                     .hasCurrentValue = true});
-      if (easyPlaceOk_) {
-        schema.node(N{.id = "easyplace", .key = "easyplace", .category = "easyplace", .title = "Easy Place",
-                      .description = "Tap where a ghost block is to place it there. Only the right block is "
-                                     "placed: hold it in your hand.",
-                      .type = T::Toggle, .defaultValue = "false", .currentValue = easyPlaceOn_ ? "true" : "false",
-                      .hasCurrentValue = true});
-        schema.node(N{.id = "airplace", .key = "airplace", .category = "easyplace", .title = "Air build",
-                      .description = "Place ghost blocks in mid-air, even with nothing next to them.",
-                      .type = T::Toggle, .defaultValue = "true", .currentValue = airPlaceOn_ ? "true" : "false",
-                      .hasCurrentValue = true});
-        schema.node(N{.id = "autoselect", .key = "autoselect", .category = "easyplace", .title = "Auto-select block",
-                      .description = "Select or pick the block a ghost block needs into an empty hotbar slot.",
-                      .type = T::Toggle, .defaultValue = "true", .currentValue = autoSelectOn_ ? "true" : "false",
-                      .hasCurrentValue = true});
-        schema.node(N{.id = "easyplace_help", .category = "easyplace", .title = "How it works",
-                      .description = "Aim at a ghost block, or through it at the ground behind, and tap to place. "
-                                     "Taps outside the hologram place blocks normally.\n"
-                                     "Holding the wrong block shows which one to hold instead.\n"
-                                     "With Placement & Layers set to One layer, the next layer starts by itself "
-                                     "when one is finished.",
-                      .type = T::Info});
-      }
-      schema.node(N{.id = "move", .key = "move", .category = "main", .title = "Move hologram to me",
-                    .description = "Puts the structure's corner where you stand.", .type = T::Button});
-      schema.node(N{.id = "opacity", .key = "opacity", .category = "main", .title = "Hologram opacity",
-                    .type = T::SliderInt, .defaultValue = "45", .currentValue = std::to_string(opacity_),
-                    .hasCurrentValue = true, .minValue = "10", .maxValue = "100", .step = "5", .unit = "%"});
-      schema.node(N{.id = "outlines", .key = "outlines", .category = "main", .title = "Block outlines",
-                    .description = "Light blue edges on every ghost block.", .type = T::Toggle, .defaultValue = "true",
-                    .currentValue = outlinesOn_ ? "true" : "false", .hasCurrentValue = true});
-      schema.node(N{.id = "fill", .key = "fill", .category = "main", .title = "Tinted fill",
-                    .description = "Coloured see-through faces. Turn off for outlines only.", .type = T::Toggle,
-                    .defaultValue = "true", .currentValue = fillOn_ ? "true" : "false", .hasCurrentValue = true});
+
+      schema.node(N{.id = "move", .key = "move", .category = "main",
+                    .title = "Pindah hologram ke sini",
+                    .description = "Sudut struktur diletakkan di posisi kamu berdiri sekarang.",
+                    .type = T::Button});
+
+      schema.node(N{.id = "opacity", .key = "opacity", .category = "main",
+                    .title = "Tingkat transparan hologram",
+                    .type = T::SliderInt, .defaultValue = "45",
+                    .currentValue = std::to_string(opacity_),
+                    .hasCurrentValue = true, .minValue = "10", .maxValue = "100",
+                    .step = "5", .unit = "%"});
+
+      schema.node(N{.id = "outlines", .key = "outlines", .category = "main",
+                    .title = "Garis tepi blok",
+                    .description = "Tampilkan tepi biru di setiap blok hologram.",
+                    .type = T::Toggle, .defaultValue = "true",
+                    .currentValue = outlinesOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
+      schema.node(N{.id = "fill", .key = "fill", .category = "main",
+                    .title = "Warna isi blok",
+                    .description = "Blok hologram punya warna transparan di dalamnya. Matikan untuk tampilan garis saja.",
+                    .type = T::Toggle, .defaultValue = "true",
+                    .currentValue = fillOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
       if (!loadedName_.empty()) addPlacementNodes(schema);
     }
-    schema.node(N{.id = "refresh", .key = "refresh", .category = "main", .title = "Refresh list",
-                  .description = "Rescan " + structuresDir_.string().substr(8), .type = T::Button});
+
+    schema.node(N{.id = "refresh", .key = "refresh", .category = "main",
+                  .title = "Perbarui daftar file",
+                  .description = "Scan ulang: " + structuresDir_.string().substr(8),
+                  .type = T::Button});
+
     if (!status_.empty())
       schema.node(N{.id = "status", .category = "main", .title = status_, .type = T::Info});
 
+    // ── Auto Place tab ──────────────────────────────────────────
+    if (hologramOk_ && easyPlaceOk_) {
+      schema.node(N{.id = "autoplace_warn", .category = "autoplace",
+                    .title = "⚠️  Perhatian sebelum pakai Auto Place",
+                    .description = "Fitur ini otomatis menaruh semua blok struktur secepat mungkin. "
+                                   "Di server orang lain, ini bisa dianggap cheat dan kena ban. "
+                                   "Gunakan hanya di server milik sendiri atau mode singleplayer.",
+                    .type = T::Info});
+
+      schema.node(N{.id = "autoplace_toggle", .key = "autoplace", .category = "autoplace",
+                    .title = "Aktifkan Auto Place",
+                    .description = "Blok ditaruh otomatis satu per satu sesuai struktur. "
+                                   "Kamu tetap harus punya semua blok di inventory.",
+                    .type = T::Toggle, .defaultValue = "false",
+                    .currentValue = autoPlaceOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
+      schema.node(N{.id = "autoplace_speed", .key = "autoplace_speed", .category = "autoplace",
+                    .title = "Kecepatan taruh blok",
+                    .type = T::SliderInt, .defaultValue = "20",
+                    .currentValue = std::to_string(autoPlaceSpeed_),
+                    .hasCurrentValue = true, .minValue = "1", .maxValue = "64",
+                    .step = "1", .unit = " blok/tick"});
+
+      schema.node(N{.id = "autoplace_info", .category = "autoplace",
+                    .title = "Cara pakai Auto Place",
+                    .description = "1. Muat struktur dan atur posisi hologram dulu.\n"
+                                   "2. Pastikan semua blok yang dibutuhkan ada di inventory.\n"
+                                   "3. Aktifkan Auto Place — blok langsung ditaruh otomatis.\n"
+                                   "4. Matikan kapan saja untuk berhenti.",
+                    .type = T::Info});
+    }
+
+    // ── Easy Place tab ──────────────────────────────────────────
+    if (hologramOk_ && easyPlaceOk_) {
+      schema.node(N{.id = "ep_warn", .category = "easyplace",
+                    .title = "⚠️  Perlu diketahui",
+                    .description = "Easy Place bisa dideteksi sebagai cheat di beberapa server karena "
+                                   "cara klik yang tidak wajar. Aman dipakai di world sendiri.",
+                    .type = T::Info});
+
+      schema.node(N{.id = "easyplace", .key = "easyplace", .category = "easyplace",
+                    .title = "Easy Place",
+                    .description = "Ketuk di area hologram untuk langsung naruh blok di sana. "
+                                   "Hanya blok yang sesuai yang ditaruh — pegang dulu di tangan.",
+                    .type = T::Toggle, .defaultValue = "false",
+                    .currentValue = easyPlaceOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
+      schema.node(N{.id = "airplace", .key = "airplace", .category = "easyplace",
+                    .title = "Naruh blok di udara",
+                    .description = "Blok bisa ditaruh di udara, meski tidak ada blok di sampingnya.",
+                    .type = T::Toggle, .defaultValue = "true",
+                    .currentValue = airPlaceOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
+      schema.node(N{.id = "autoselect", .key = "autoselect", .category = "easyplace",
+                    .title = "Pilih blok otomatis dari inventory",
+                    .description = "Blok yang dibutuhkan langsung dipindah ke hotbar secara otomatis. "
+                                   "Kalau tidak ada di inventory, bilang ke kamu.",
+                    .type = T::Toggle, .defaultValue = "true",
+                    .currentValue = autoSelectOn_ ? "true" : "false",
+                    .hasCurrentValue = true});
+
+      schema.node(N{.id = "ep_cara", .category = "easyplace",
+                    .title = "Cara pakai Easy Place",
+                    .description = "Arahkan pandangan ke blok hologram, lalu ketuk layar untuk naruh. "
+                                   "Ketuk di luar hologram = naruh blok biasa seperti normal.\n"
+                                   "Kalau blok yang dipegang salah, ada pesan di layar blok mana yang dibutuhkan.\n"
+                                   "Kalau Mode Layer aktif, layer berikutnya mulai otomatis setelah satu layer selesai.",
+                    .type = T::Info});
+    }
+
+    // ── Material tab ──────────────────────────────────────────
     if (!loadedName_.empty()) {
       size_t total = 0;
       for (const auto &m : materials_) total += m.count;
       schema.node(N{.id = "materials", .category = "materials",
-                    .title = loadedName_ + "  (" + sizeText(loaded_) + ", " + std::to_string(total) + " blocks)",
-                    .section = "Materials", .type = T::Info});
-      // One row per block: the launcher caps a single description at 1024 characters, and it stays under
-      // its 512-node limit with room for the controls above.
+                    .title = loadedName_ + "  (" + sizeText(loaded_) + ", " + std::to_string(total) + " blok)",
+                    .section = "Daftar Material", .type = T::Info});
       constexpr size_t kMaxRows = 400;
       for (size_t k = 0; k < materials_.size() && k < kMaxRows; ++k)
         schema.node(N{.id = "m" + std::to_string(k), .category = "materials",
-                      .title = std::to_string(materials_[k].count) + "   " + materials_[k].name, .section = "Materials",
-                      .type = T::Info});
+                      .title = std::to_string(materials_[k].count) + "   " + materials_[k].name,
+                      .section = "Daftar Material", .type = T::Info});
     }
 
     addSettingsNodesLocked(schema);
     addHelpNodes(schema);
 
     publishing_ = true;
-    if (!mm::setConfigSchemaJson(kModule, schema.toJson())) ctx_->logger().warn("BE-Structural: settings page rejected");
+    if (!mm::setConfigSchemaJson(kModule, schema.toJson()))
+      ctx_->logger().warn("BE-Structural: settings page rejected");
     publishing_ = false;
     syncPanelLocked();
   }
 
-  void addPlacementNodes(mm::ConfigSchemaBuilder &schema) {
+    void addPlacementNodes(mm::ConfigSchemaBuilder &schema) {
     using N = mm::ConfigNodeV2;
     using T = mm::ConfigControlTypeV2;
     // Same controls and directions as the panel's Move tab: the D-pad, the Y pair, then rotate and mirror.
@@ -715,6 +826,8 @@ private:
   bool lookOn_ = true;
   bool hologramOk_ = false, hologramOn_ = true, texturedOn_ = false, outlinesOn_ = true, fillOn_ = true;
   bool easyPlaceOk_ = false, easyPlaceOn_ = false, airPlaceOn_ = true, autoSelectOn_ = true;
+  bool autoPlaceOn_ = false;
+  int autoPlaceSpeed_ = 20;
   int opacity_ = 45;
   View view_;
   // Placement kept across launches: the structure's world origin, and the name/view read at start-up.
