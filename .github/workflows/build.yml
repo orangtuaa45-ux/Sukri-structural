@@ -15,16 +15,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup Android NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK r28c
+      - name: Setup NDK
         run: |
-          echo "y" | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager "ndk;28.0.12433566"
-          echo "NDK_PATH=$ANDROID_SDK_ROOT/ndk/28.0.12433566" >> $GITHUB_ENV
+          NDK_VERSION=r28c
+          NDK_ZIP=android-ndk-${NDK_VERSION}-linux.zip
+          wget -q https://dl.google.com/android/repository/${NDK_ZIP}
+          unzip -q ${NDK_ZIP}
+          echo "NDK_PATH=$PWD/android-ndk-${NDK_VERSION}" >> $GITHUB_ENV
 
-      - name: Install Ninja
-        run: sudo apt-get install -y ninja-build
+      - name: Install Ninja & CMake
+        run: sudo apt-get install -y ninja-build cmake
 
       - name: Configure CMake
         run: |
@@ -35,7 +35,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --target BEStructural -j$(nproc)
+        run: cmake --build build -j$(nproc)
 
       - name: Package .levipack
         run: |
