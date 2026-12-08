@@ -12,10 +12,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Setup NDK
+      - name: Clone preloader-android submodule
+        run: |
+          git clone https://github.com/LiteLDev/preloader-android.git vendor/preloader-android
+          cd vendor/preloader-android
+          git submodule update --init --recursive
+
+      - name: Setup NDK r28c
         run: |
           NDK_VERSION=r28c
           NDK_ZIP=android-ndk-${NDK_VERSION}-linux.zip
@@ -23,8 +27,8 @@ jobs:
           unzip -q ${NDK_ZIP}
           echo "NDK_PATH=$PWD/android-ndk-${NDK_VERSION}" >> $GITHUB_ENV
 
-      - name: Install Ninja & CMake
-        run: sudo apt-get install -y ninja-build cmake
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
 
       - name: Configure CMake
         run: |
