@@ -408,38 +408,42 @@ private:
   void addHelpNodes(mm::ConfigSchemaBuilder &schema) {
     using N = mm::ConfigNodeV2;
     static constexpr const char *kTopics[][2] = {
-        {"Getting started",
-         "1. On the BE-Structural tab, tap Import structure and pick a .mcstructure (or a Java .litematic, which is "
-         "converted).\n2. Choose it under Structure. The hologram appears with its corner where you stand.\n"
-         "3. Build inside the blue ghost blocks. Blocks you place correctly disappear from the hologram."},
-        {"Control panel",
-         "The floating panel is on screen while BE-Structural Controls is on. Drag its header (the dots) to move it; "
-         "the arrow folds it away.\nThe header shows how much of the shown structure is built.\n"
-         "Move tab: the D-pad shifts the hologram one block the way you're facing (up = forward, left = your left), the \u25B2 / \u25BC "
-         "pair moves it up and down, Rotate +90\u00B0 turns it, Mirror flips it, "
-         "< and > pick a single layer, All shows every layer.\nBlocks tab: every block the structure needs; tap a "
-         "row to tick it off."},
-        {"Lock and saved placement",
-         "The structure, its position, rotation, mirror and layer view are saved whenever they change, and come "
-         "back when you restart the game or rejoin.\nThe padlock in the panel header locks the placement: moving, "
-         "rotating, mirroring and Move hologram to me are blocked until you unlock it."},
+        {"Cara mulai",
+         "1. Di tab Structural, ketuk Muat Struktur dan pilih file .mcstructure (atau .litematic dari Java).\n"
+         "2. Pilih struktur dari dropdown — hologram langsung muncul di posisi kamu berdiri.\n"
+         "3. Bangun di dalam blok hologram biru. Blok yang sudah dipasang hilang dari hologram."},
+        {"Panel kontrol",
+         "Panel mengambang aktif selama modul BE-Structural Controls dihidupkan. Seret headernya untuk pindah posisi; "
+         "panah lipat untuk menyembunyikan.\n"
+         "Header menampilkan persentase struktur yang sudah selesai.\n"
+         "Tab Pindah: D-pad geser hologram satu blok sesuai arah pandangan, tombol atas/bawah untuk naik turun, "
+         "Rotate +90° putar, Mirror balik, < dan > pilih layer, Semua untuk tampilkan semua layer."},
+        {"Kunci dan simpan posisi",
+         "Posisi, rotasi, mirror, dan layer tersimpan otomatis saat ada perubahan, dan kembali saat masuk game lagi.\n"
+         "Ikon gembok di panel header mengunci posisi: semua perpindahan dan rotasi diblokir sampai dibuka lagi."},
         {"Easy Place",
-         "Turn it on in the Easy Place tab. Hold the block the structure wants, aim at its ghost block and tap: "
-         "it is placed exactly there. Holding the wrong block tells you which one to hold.\nWater and lava: "
-         "use a bucket and aim at the spot; the game pours it as usual."},
-        {"Hologram look",
-         "Hologram opacity, Block outlines and Tinted fill change how ghost blocks are drawn. Show hologram hides "
-         "it without unloading the structure."},
-        {"Where files go",
-         "Imported structures are kept in Android/data/<launcher>/files/BE-Structural/structures. Tap Refresh list "
-         "after adding files there yourself."},
+         "Aktifkan di tab Easy Place. Pegang blok yang dibutuhkan, arahkan ke blok hologram-nya, lalu ketuk layar.\n"
+         "Kalau blok yang dipegang salah, ada pesan di layar yang bilang blok mana yang dibutuhkan.\n"
+         "Air dan lava: pakai ember dan arahkan ke tempat yang mau diisi.\n"
+         "\u26A0\uFE0F Bisa dideteksi sebagai cheat di server orang lain."},
+        {"Auto Place",
+         "Aktifkan di tab Auto Place. Semua blok struktur dipasang otomatis secepat mungkin.\n"
+         "Pastikan semua blok yang dibutuhkan sudah ada di inventory sebelum mengaktifkan.\n"
+         "\u26A0\uFE0F Gunakan hanya di world sendiri atau server milik sendiri. Di server orang lain bisa kena ban."},
+        {"Tampilan hologram",
+         "Tingkat transparan, Garis tepi blok, dan Warna isi bisa diubah di tab Structural. "
+         "Nonaktifkan Show hologram untuk menyembunyikan tanpa menghapus struktur yang sudah dimuat."},
+        {"Lokasi file",
+         "Struktur yang diimpor disimpan di Android/data/<launcher>/files/BE-Structural/structures. "
+         "Setelah menambah file sendiri ke folder itu, ketuk Perbarui daftar file."},
     };
     for (size_t k = 0; k < std::size(kTopics); ++k)
-      schema.node(N{.id = "help" + std::to_string(k), .category = "help", .title = kTopics[k][0],
-                    .description = kTopics[k][1], .type = mm::ConfigControlTypeV2::Info});
+      schema.node(N{.id = "help" + std::to_string(k), .category = "help",
+                    .title = kTopics[k][0], .description = kTopics[k][1],
+                    .type = mm::ConfigControlTypeV2::Info});
   }
 
-  void syncLayerLocked() {
+ void syncLayerLocked() {
     panel_.setLayer(view_.layer, loadedName_.empty() ? 0 : loaded_.size[1], view_.layers != View::Layers::All);
     panel_.setState(hologramOn_, easyPlaceOn_, view_.mirror, locked_);
   }
