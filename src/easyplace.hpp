@@ -22,5 +22,10 @@ void setEnabled(bool enabled);
 void setAirPlace(bool on);
 // Auto-select: when the held block is wrong, switch to the hotbar slot that has the wanted one.
 void setAutoSelect(bool on);
+// Auto Place: places unbuilt ghost blocks on its own, without the player tapping, up to
+// `blocksPerTick` placements per server tick. Uses the same placement path as a manual tap,
+// so it still needs the right block in the hotbar (auto-select still applies).
+void setAutoPlace(bool on);
+void setAutoPlaceSpeed(int blocksPerTick);
 
 }  // namespace bestructural::easyplace
