@@ -58,6 +58,10 @@ BlockStateByNameFn gStateByName = nullptr;
 std::atomic_bool gEnabled{false};
 std::atomic_bool gAirPlace{true};
 std::atomic_bool gAutoSelect{true};
+std::atomic_bool gAutoPlace{false};
+std::atomic_int  gAutoPlaceSpeed{20};
+
+void runAutoPlace(void *gm);  // defined after queueMove, which it calls
 std::function<void(const std::string &)> gMessage;
 std::function<void()> gLayerDone;
 pl::log::Logger *gLog = nullptr;
@@ -919,6 +923,7 @@ uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
   const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
   if (gMove.state.load(std::memory_order_acquire) == 1) runMoveJob(self);
   if (gOrientCount.load(std::memory_order_acquire) > 0) runOrientJobs(self);
+  runAutoPlace(self);
   return result;
 }
 
@@ -942,6 +947,39 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
   gMove.posted = std::chrono::steady_clock::now();
   gMove.state.store(1, std::memory_order_release);
   return true;
+}
+
+// Builds unbuilt ghost cells on its own, bottom-up (y outer, so nothing floats mid-air while
+// building). Reuses the same context, Wanted resolution, hotbar selection and placeAt path as a
+// manual Easy Place tap -- the only difference is Auto Place walks the whole structure instead of
+// following the player's aim. Stops for the tick once `gAutoPlaceSpeed` blocks have gone down, or
+// as soon as one cell needs a block that isn't in the hotbar (one move job in flight at a time).
+void runAutoPlace(void *gm) {
+  if (!gAutoPlace.load(std::memory_order_relaxed)) return;
+  Context ctx;
+  if (!context(gm, ctx)) return;
+  const int budget = std::max(1, gAutoPlaceSpeed.load(std::memory_order_relaxed));
+  int placed = 0;
+  const auto size = viewSize(*ctx.h.structure, ctx.h.view);
+  for (int y = 0; y < size[1] && placed < budget; ++y)
+    for (int x = 0; x < size[0] && placed < budget; ++x)
+      for (int z = 0; z < size[2] && placed < budget; ++z) {
+        const Cell c{ctx.h.origin[0] + x, ctx.h.origin[1] + y, ctx.h.origin[2] + z};
+        const int32_t want = expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, c);
+        if (want < 0 || !ctx.world.isAir(c)) continue;
+        const Wanted w = wantedFor(ctx.h.structure->palette[static_cast<size_t>(want)].name);
+        if (!w.type && !w.item) continue;  // palette entry the game doesn't know, nothing to place it with
+        if (hotbarSlotWith(ctx.player, w) < 0) {
+          InventoryView view;
+          if (inventoryView(ctx.player, view)) {
+            if (queueMove(view, w)) say("Auto Place: moving " + shortName(w.label()) + " to hotbar...");
+            else say("Auto Place: need " + shortName(w.label()));
+          }
+          return;  // resolve one missing item at a time; the rest of the structure waits its turn
+        }
+        if (!selectFromHotbar(ctx.player, w)) continue;
+        if (placeAt(gm, ctx.player, ctx.world, c, /*hand=*/0, /*flag=*/false)) ++placed;
+      }
 }
 
 // The default state of a block type: the pointer field whose Block points back at the type.
@@ -1519,5 +1557,7 @@ void uninstall() {
 void setEnabled(bool enabled) { gEnabled = enabled; }
 void setAirPlace(bool on) { gAirPlace = on; }
 void setAutoSelect(bool on) { gAutoSelect = on; }
+void setAutoPlace(bool on) { gAutoPlace = on; }
+void setAutoPlaceSpeed(int blocksPerTick) { gAutoPlaceSpeed = std::max(1, blocksPerTick); }
 
 }  // namespace bestructural::easyplace
