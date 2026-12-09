@@ -60,8 +60,11 @@ std::atomic_bool gAirPlace{true};
 std::atomic_bool gAutoSelect{true};
 std::atomic_bool gAutoPlace{false};
 std::atomic_int  gAutoPlaceSpeed{20};
+// The only valid GameMode* we ever see -- cached from buildBlockDetour, since the server tick hook's
+// own `self` is a ServerPlayer*, not a GameMode*, and treating it as one is what used to crash the game.
+std::atomic<void *> gLastGameMode{nullptr};
 
-void runAutoPlace(void *gm);  // defined after queueMove, which it calls
+void runAutoPlace();  // defined after queueMove, which it calls
 std::function<void(const std::string &)> gMessage;
 std::function<void()> gLayerDone;
 pl::log::Logger *gLog = nullptr;
@@ -923,7 +926,7 @@ uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
   const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
   if (gMove.state.load(std::memory_order_acquire) == 1) runMoveJob(self);
   if (gOrientCount.load(std::memory_order_acquire) > 0) runOrientJobs(self);
-  runAutoPlace(self);
+  runAutoPlace();
   return result;
 }
 
@@ -954,8 +957,12 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
 // manual Easy Place tap -- the only difference is Auto Place walks the whole structure instead of
 // following the player's aim. Stops for the tick once `gAutoPlaceSpeed` blocks have gone down, or
 // as soon as one cell needs a block that isn't in the hotbar (one move job in flight at a time).
-void runAutoPlace(void *gm) {
+void runAutoPlace() {
   if (!gAutoPlace.load(std::memory_order_relaxed)) return;
+  void *gm = gLastGameMode.load(std::memory_order_acquire);
+  // No real GameMode* seen yet this session (the player hasn't placed or broken anything): nothing
+  // safe to call into. className() also guards against a stale pointer left over from a world change.
+  if (!gm || className(gm) != "GameMode") return;
   Context ctx;
   if (!context(gm, ctx)) return;
   const int budget = std::max(1, gAutoPlaceSpeed.load(std::memory_order_relaxed));
@@ -1278,7 +1285,10 @@ void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
 bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag);
 
 // Every placement (vanilla or Easy Place) tells the hologram which spot to recheck, so it never polls the world.
+// Also the only place that ever sees a real GameMode*, so Auto Place (which has no click of its own to
+// borrow one from) caches it here for its own use on the server tick.
 bool buildBlockDetour(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag) {
+  if (gm) gLastGameMode.store(gm, std::memory_order_release);
   const bool placed = buildBlockInner(gm, pos, face, hand, flag);
   if (placed && pos && face <= 5) {
     hologram::checkPlaced(pos->x + kFaceDir[face][0], pos->y + kFaceDir[face][1], pos->z + kFaceDir[face][2]);
