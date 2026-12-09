@@ -95,13 +95,9 @@ public:
              })
              .registerModule();
     if (!ok) ctx.logger().warn("BE-Structural: controls module registration failed");
-    ok = mm::ModuleBuilder(kLookModule, "BE-Structural Look-at")
-             .description("Card naming the block under the crosshair.")
-             .modId(ctx.id())
-             .defaultEnabled(true)
-             .hideInHudEditor(true)
-             .registerModule();
-    if (!ok) ctx.logger().warn("BE-Structural: look-at module registration failed");
+    // Look-at used to be its own on/off switch in the launcher's module list; now it just follows
+    // BE-Structural's own main toggle (and the "Info blok yang dilihat / Block-you're-looking-at info"
+    // setting), so it no longer needs -- or shows -- a separate registered module of its own.
     waila_.init(kLookModule);
     panel_.init(kControlsModule, ctx.id(), [this](std::string_view key, std::string_view value) { onSetting(key, value); });
     hologram::setProgressListener([this](size_t built, size_t total) {
@@ -196,7 +192,6 @@ public:
     mm::clearConfigSchema(kModule);
     mm::unregisterModule(kModule);
     mm::unregisterModule(kControlsModule);
-    mm::unregisterModule(kLookModule);
     ctx.logger().info("BE-Structural disabled");
     return true;
   }
