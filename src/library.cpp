@@ -1,4 +1,5 @@
 #include "library.hpp"
+#include "itemmap.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -64,6 +65,28 @@ std::vector<Material> countMaterials(const Structure &s) {
     return a.count != b.count ? a.count > b.count : a.name < b.name;
   });
   return out;
+}
+
+void substituteBlock(Structure &s, const std::string &from, const BlockState &to) {
+  const std::string full = "minecraft:" + from;
+  for (auto &entry : s.palette) {
+    if (entry.name != full && entry.name != from) continue;
+    BlockState next = to;
+    for (size_t k = 0; k < next.states.keys.size(); ++k)
+      if (const nbt::Tag *old = entry.states.get(next.states.keys[k], next.states.items[k].type))
+        next.states.items[k] = *old;
+    entry = std::move(next);
+  }
+}
+
+void unpowerBlocks(Structure &s) {
+  for (auto &entry : s.palette) {
+    const std::string placed = itemmap::placedForm(entry.name);
+    if (placed == entry.name) continue;
+    entry.name = placed;
+    for (size_t k = 0; k < entry.states.keys.size(); ++k)
+      if (entry.states.keys[k] == "output_lit_bit") entry.states.items[k].i = 0;
+  }
 }
 
 }  // namespace bestructural
