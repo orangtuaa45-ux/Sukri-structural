@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mesh.hpp"
+
 #include <functional>
 #include <string>
 
@@ -22,10 +24,19 @@ void setEnabled(bool enabled);
 void setAirPlace(bool on);
 // Auto-select: when the held block is wrong, switch to the hotbar slot that has the wanted one.
 void setAutoSelect(bool on);
-// Auto Place: places unbuilt ghost blocks on its own, without the player tapping, up to
-// `blocksPerTick` placements per server tick. Uses the same placement path as a manual tap,
-// so it still needs the right block in the hotbar (auto-select still applies).
-void setAutoPlace(bool on);
-void setAutoPlaceSpeed(int blocksPerTick);
+// The next block tap places nothing: `done` gets the full name of the item in the player's hand instead
+// ("minecraft:cobblestone", or "" for an empty hand). Works whether Easy Place is on or not.
+// Printer: holding the place button fills the nearest ghost blocks in reach that the player holds or has in the hotbar.
+// Runs in singleplayer / a world this device hosts; on other servers only with setPrinterOnServers.
+void setPrinter(bool on);
+void setPrinterOnServers(bool on);
+// Creative, local world only: the in-process server sets every block of the shown structure (like /setblock).
+void paste();
+// True while this device runs the world's server (singleplayer or hosting).
+bool inLocalWorld();
+// The game's Block for `bs` with its states (turned with `view`), or its default state when those can't be applied;
+// null before Easy Place's hooks are installed or for unknown blocks. Any thread.
+const void *blockWithStates(const BlockState &bs, const View &view);
+void captureHeldOnce(std::function<void(const std::string &)> done);
 
 }  // namespace bestructural::easyplace
