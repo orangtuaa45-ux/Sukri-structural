@@ -2,7 +2,7 @@
   "type": "preload-native",
   "name": "BE-Structural",
   "author": "King_sukri",
-  "version": "0.1.1",
-  "description": "Litematica-style schematic mod for Minecraft Bedrock on Android (LeviLaunchroid). Ghost outline, auto-build, easy place.",
+  "version": "1.00",
+  "description": "Open-source Litematica-style schematic mod for Minecraft Bedrock on Android (LeviLaunchroid). Based on Structura by ZXW, rewritten from scratch.",
   "entry": "libBEStructural.so"
 }
