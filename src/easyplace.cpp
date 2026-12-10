@@ -40,6 +40,16 @@ constexpr float kReach = 6.0f;  // blocks; how far a tap into the air can reach 
 GetBlockFn gGetBlock = nullptr;
 ItemBlockTypeFn gItemBlockType = nullptr;
 HandItemFn gHandItem = nullptr;
+std::mutex gCaptureMu;
+std::function<void(const std::string &)> gCapture;  // set by captureHeldOnce, taken by the next block tap
+
+bool takeCapture(std::function<void(const std::string &)> &out) {
+  std::lock_guard lock(gCaptureMu);
+  if (!gCapture) return false;
+  out = std::move(gCapture);
+  gCapture = nullptr;
+  return true;
+}
 SelectSlotFn gSelectSlot = nullptr;
 ItemStackHasItemFn gItemStackHasItem = nullptr;
 PickBlockFn gPickBlock = nullptr;
@@ -58,13 +68,18 @@ BlockStateByNameFn gStateByName = nullptr;
 std::atomic_bool gEnabled{false};
 std::atomic_bool gAirPlace{true};
 std::atomic_bool gAutoSelect{true};
-std::atomic_bool gAutoPlace{false};
-std::atomic_int  gAutoPlaceSpeed{20};
-// The only valid GameMode* we ever see -- cached from buildBlockDetour, since the server tick hook's
-// own `self` is a ServerPlayer*, not a GameMode*, and treating it as one is what used to crash the game.
-std::atomic<void *> gLastGameMode{nullptr};
+std::atomic_bool gPrinter{false}, gPrinterServers{false};
+std::atomic_bool gPasteWanted{false};
+std::atomic<int64_t> gServerSeenMs{0};  // last tick of a ServerPlayer in this process: the world is local
 
-void runAutoPlace();  // defined after queueMove, which it calls
+int64_t nowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// Singleplayer (or a world this device hosts) runs its server in-process; on a remote server it never ticks here.
+bool localWorld() { return nowMs() - gServerSeenMs.load(std::memory_order_relaxed) < 2000; }
+bool printerActive() {
+  return gPrinter.load(std::memory_order_relaxed) && (localWorld() || gPrinterServers.load(std::memory_order_relaxed));
+}
 std::function<void(const std::string &)> gMessage;
 std::function<void()> gLayerDone;
 pl::log::Logger *gLog = nullptr;
@@ -225,6 +240,8 @@ char *hitResultOf(void *player) {
 // BlockType for a block name. Only touched on the game thread.
 const void *blockTypeOf(const std::string &name) {
   static std::unordered_map<std::string, const void *> cache;
+  static std::mutex mu;
+  std::lock_guard lock(mu);
   if (auto it = cache.find(name); it != cache.end()) return it->second;
   const HashedString hs(name);
   void *block = gLookup(gRegistry(), &hs);
@@ -672,9 +689,9 @@ bool readPtr(const void *at, uintptr_t &out) {
 }
 
 // BlockType+0x1B0 is the root of a std::map keyed by the BlockState's id (BlockState+8, a small registry index).
-bool findState(uintptr_t type, uint64_t key, StateDesc &out) {
+bool findStateAt(uintptr_t type, unsigned mapOff, uint64_t key, StateDesc &out) {
   uintptr_t node = 0;
-  if (!readPtr(reinterpret_cast<void *>(type + 0x1B0), node)) return false;
+  if (!readPtr(reinterpret_cast<void *>(type + mapOff), node)) return false;
   for (int i = 0; node && i < 64; ++i) {
     uint64_t k = 0;
     if (!safeRead(reinterpret_cast<void *>(node + 0x20), &k, 8)) return false;
@@ -689,6 +706,99 @@ bool findState(uintptr_t type, uint64_t key, StateDesc &out) {
   return false;
 }
 
+// Where Block / BlockType / BlockState keep the fields orientation needs. Seeded with the 1.21 values and checked once
+// against oak stairs on the running game, since game updates move them (1.26 builds were never re-measured).
+struct StateLayout {
+  unsigned perms = off::BlockType_permutations, data = 0x128, stateMap = 0x1B0, stateId = 8, stateHash = 0x18;
+  bool ok = false;
+};
+StateLayout gLayout;
+std::once_flag gLayoutOnce;
+
+bool permTable(uintptr_t type, unsigned o, uintptr_t &begin, size_t &count) {
+  uintptr_t end = 0;
+  if (!readPtr(reinterpret_cast<void *>(type + o), begin) || !readPtr(reinterpret_cast<void *>(type + o + 8), end) ||
+      !begin || end <= begin || (end - begin) % 8 || end - begin > 0x10000 * 8)
+    return false;
+  count = (end - begin) / 8;
+  for (size_t i = 0; i < count && i < 4; ++i) {
+    uintptr_t e = 0, back = 0;
+    if (!readPtr(reinterpret_cast<void *>(begin + i * 8), e) || !e ||
+        !readPtr(reinterpret_cast<void *>(e + off::Block_blockType), back) || back != type)
+      return false;
+  }
+  return true;
+}
+
+bool findState(uintptr_t type, uint64_t key, StateDesc &out) { return findStateAt(type, gLayout.stateMap, key, out); }
+
+void calibrateLayout() {
+  StateLayout &L = gLayout;
+  const auto *typeP = blockTypeOf("minecraft:oak_stairs");
+  const uintptr_t type = untag(typeP);
+  if (!type || !gStateByName) {
+    trace("EasyPlace layout: no oak_stairs type or state lookup, keeping defaults");
+    return;
+  }
+  // Permutation table: a vector of Blocks that all point back at the type; stairs have 8.
+  uintptr_t begin = 0;
+  size_t count = 0;
+  if (!permTable(type, L.perms, begin, count) || count < 2) {
+    bool found = false;
+    for (unsigned o = 0; o < 0x400 && !found; o += 8)
+      if (permTable(type, o, begin, count) && count >= 2) L.perms = o, found = true;
+    if (!found) return trace("EasyPlace layout: permutation table not found");
+  }
+  // Each Block knows its own index in that table (a uint16).
+  const auto dataOk = [&](unsigned d) {
+    for (size_t i = 0; i < count && i < 8; ++i) {
+      uintptr_t e = 0;
+      uint16_t v = 0xFFFF;
+      if (!readPtr(reinterpret_cast<void *>(begin + i * 8), e) || !safeRead(reinterpret_cast<void *>(e + d), &v, 2) || v != i)
+        return false;
+    }
+    return true;
+  };
+  if (!dataOk(L.data)) {
+    bool found = false;
+    for (unsigned d = 0; d < 0x300 && !found; d += 2)
+      if (dataOk(d)) L.data = d, found = true;
+    if (!found) return trace("EasyPlace layout: permutation index in Block not found");
+  }
+  // BlockState: its name hash, its id, and the type's map from id to bit range.
+  const HashedString name("weirdo_direction");
+  const uintptr_t st = untag(gStateByName(name));
+  if (!st) return trace("EasyPlace layout: weirdo_direction state not found");
+  uint64_t h = 0;
+  if (!safeRead(reinterpret_cast<void *>(st + L.stateHash), &h, 8) || h != name.hash) {
+    bool found = false;
+    for (unsigned o = 0; o < 0x80 && !found; o += 8)
+      if (safeRead(reinterpret_cast<void *>(st + o), &h, 8) && h == name.hash) L.stateHash = o, found = true;
+    if (!found) return trace("EasyPlace layout: BlockState name hash not found");
+  }
+  const auto stateOk = [&](unsigned idOff, unsigned mapOff) {
+    uint64_t id = 0;
+    StateDesc d{};
+    return safeRead(reinterpret_cast<void *>(st + idOff), &id, 8) && id < 0x10000 && findStateAt(type, mapOff, id, d) &&
+           d.count == 4;
+  };
+  if (!stateOk(L.stateId, L.stateMap)) {
+    bool found = false;
+    for (unsigned m = 0; m < 0x400 && !found; m += 8)
+      for (unsigned i = 0; i < 0x40 && !found; i += 8)
+        if (stateOk(i, m)) L.stateId = i, L.stateMap = m, found = true;
+    if (!found) return trace("EasyPlace layout: BlockType state map not found");
+  }
+  L.ok = true;
+  trace("EasyPlace layout: perms +{:#x} data +{:#x} stateMap +{:#x} stateId +{:#x} stateHash +{:#x}", L.perms, L.data,
+        L.stateMap, L.stateId, L.stateHash);
+}
+
+const StateLayout &layout() {
+  std::call_once(gLayoutOnce, calibrateLayout);
+  return gLayout;
+}
+
 struct TagOut {  // non-trivial destructor: returned through x8 like the game's unique_ptr<Tag>
   void *p = nullptr;
   ~TagOut() {}
@@ -698,18 +808,22 @@ using StateToTagFn = TagOut (*)(void *state, int value);
 // BlockState* by name from the game's registry; nullptr when unknown. Server thread only.
 void *stateByName(const std::string &key) {
   static std::map<std::string, void *> cache;
+  static std::mutex mu;  // the render thread (textured hologram) and the server thread both ask
+  std::lock_guard lock(mu);
   if (!gStateByName) return nullptr;
   if (const auto it = cache.find(key); it != cache.end()) return it->second;
   const HashedString name(key);
   uintptr_t st = untag(gStateByName(name));
   uint64_t gotHash = 0;
-  if (!st || !safeRead(reinterpret_cast<void *>(st + 0x18), &gotHash, 8) || gotHash != name.hash) return nullptr;
+  if (!st || !safeRead(reinterpret_cast<void *>(st + gLayout.stateHash), &gotHash, 8) || gotHash != name.hash) return nullptr;
   return cache[key] = reinterpret_cast<void *>(st);
 }
 
 // Ordinal of a string state's value: BlockState::toTag(ordinal) (vtable slot 0x10) yields a StringTag (id 8, string at +8).
 bool stringOrdinal(void *state, uint32_t count, const std::string &text, int &out) {
   static std::map<std::pair<void *, std::string>, int> cache;
+  static std::mutex mu;
+  std::lock_guard lock(mu);
   if (const auto it = cache.find({state, text}); it != cache.end()) return (out = it->second) >= 0;
   uintptr_t vt = 0, fn = 0;
   if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return false;
@@ -733,11 +847,12 @@ struct Permutation {
 
 Permutation permutationFor(void *block, uintptr_t type, const std::vector<OrientJob::Want> &wants, const std::string &unsupported) {
   Permutation out;
+  const StateLayout &L = layout();
   uint16_t data = 0;
   uintptr_t begin = 0, end = 0;
-  if (!safeRead(static_cast<char *>(block) + 0x128, &data, 2) ||
-      !readPtr(reinterpret_cast<void *>(type + off::BlockType_permutations), begin) ||
-      !readPtr(reinterpret_cast<void *>(type + off::BlockType_permutations + 8), end) || end <= begin ||
+  if (!safeRead(static_cast<char *>(block) + L.data, &data, 2) ||
+      !readPtr(reinterpret_cast<void *>(type + L.perms), begin) ||
+      !readPtr(reinterpret_cast<void *>(type + L.perms + 8), end) || end <= begin ||
       end - begin > 0x10000 * 8) {
     out.error = "cannot read the permutation table";
     return out;
@@ -758,7 +873,7 @@ Permutation permutationFor(void *block, uintptr_t type, const std::vector<Orient
     void *state = stateByName(w.key);
     uint64_t id = 0;
     StateDesc d{};
-    if (!state || !safeRead(static_cast<char *>(state) + 8, &id, 8) || !findState(type, id, d)) {
+    if (!state || !safeRead(static_cast<char *>(state) + L.stateId, &id, 8) || !findState(type, id, d)) {
       out.error = fmt::format("unknown state {}", w.key);
       return out;
     }
@@ -922,11 +1037,24 @@ const void *placementDetour(void *blockType, void *actor, const BlockPos *pos, u
   return gFacingCount.load(std::memory_order_acquire) > 0 ? applyFacing(result, actor, pos) : result;
 }
 
+void runPaste(void *serverPlayer);
+
+bool isServerPlayer(void *p) {
+  static thread_local void *known = nullptr;
+  if (p == known) return true;
+  if (className(p) != "ServerPlayer") return false;
+  known = p;
+  return true;
+}
+
 uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
   const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
+  if (isServerPlayer(self)) {
+    gServerSeenMs.store(nowMs(), std::memory_order_relaxed);
+    runPaste(self);
+  }
   if (gMove.state.load(std::memory_order_acquire) == 1) runMoveJob(self);
   if (gOrientCount.load(std::memory_order_acquire) > 0) runOrientJobs(self);
-  runAutoPlace();
   return result;
 }
 
@@ -950,43 +1078,6 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
   gMove.posted = std::chrono::steady_clock::now();
   gMove.state.store(1, std::memory_order_release);
   return true;
-}
-
-// Builds unbuilt ghost cells on its own, bottom-up (y outer, so nothing floats mid-air while
-// building). Reuses the same context, Wanted resolution, hotbar selection and placeAt path as a
-// manual Easy Place tap -- the only difference is Auto Place walks the whole structure instead of
-// following the player's aim. Stops for the tick once `gAutoPlaceSpeed` blocks have gone down, or
-// as soon as one cell needs a block that isn't in the hotbar (one move job in flight at a time).
-void runAutoPlace() {
-  if (!gAutoPlace.load(std::memory_order_relaxed)) return;
-  void *gm = gLastGameMode.load(std::memory_order_acquire);
-  // No real GameMode* seen yet this session (the player hasn't placed or broken anything): nothing
-  // safe to call into. className() also guards against a stale pointer left over from a world change.
-  if (!gm || className(gm) != "GameMode") return;
-  Context ctx;
-  if (!context(gm, ctx)) return;
-  const int budget = std::max(1, gAutoPlaceSpeed.load(std::memory_order_relaxed));
-  int placed = 0;
-  const auto size = viewSize(*ctx.h.structure, ctx.h.view);
-  for (int y = 0; y < size[1] && placed < budget; ++y)
-    for (int x = 0; x < size[0] && placed < budget; ++x)
-      for (int z = 0; z < size[2] && placed < budget; ++z) {
-        const Cell c{ctx.h.origin[0] + x, ctx.h.origin[1] + y, ctx.h.origin[2] + z};
-        const int32_t want = expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, c);
-        if (want < 0 || !ctx.world.isAir(c)) continue;
-        const Wanted w = wantedFor(ctx.h.structure->palette[static_cast<size_t>(want)].name);
-        if (!w.type && !w.item) continue;  // palette entry the game doesn't know, nothing to place it with
-        if (hotbarSlotWith(ctx.player, w) < 0) {
-          InventoryView view;
-          if (inventoryView(ctx.player, view)) {
-            if (queueMove(view, w)) say("Auto Place: moving " + shortName(w.label()) + " to hotbar...");
-            else say("Auto Place: need " + shortName(w.label()));
-          }
-          return;  // resolve one missing item at a time; the rest of the structure waits its turn
-        }
-        if (!selectFromHotbar(ctx.player, w)) continue;
-        if (placeAt(gm, ctx.player, ctx.world, c, /*hand=*/0, /*flag=*/false)) ++placed;
-      }
 }
 
 // The default state of a block type: the pointer field whose Block points back at the type.
@@ -1124,9 +1215,7 @@ bool holdingRight(const Context &ctx, const Cell &target, uint8_t hand) {
       (selectFromHotbar(ctx.player, w) || autoPick(ctx, w)))
     stack = gHandItem(ctx.player, hand);
   if (!stackMatches(stack, w)) {
-    const bool inFlight = gMove.state.load(std::memory_order_relaxed) == 1;
-    if (inFlight) say("Moving " + shortName(w.label()) + " to hotbar...");
-    else say("Need: " + shortName(w.label()));
+    say("Hold " + shortName(w.label()));
     return false;
   }
   return true;
@@ -1196,7 +1285,8 @@ bool buildFacing(const Context &ctx, const Cell &cell, FacingJob &out) {
   for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
     const nbt::Tag &t = bs.states.items[i];
     const std::string &key = bs.states.keys[i];
-    if (!orient::isDirectionKey(key)) continue;
+    // The comparator's mode is chosen with its facing: a block entity is never setBlock'd afterwards.
+    if (!orient::isDirectionKey(key) && key != "output_subtract_bit") continue;
     orient::StateValue v{static_cast<int>(t.i), t.s, t.type == nbt::Type::String};
     if (!v.isText && t.type != nbt::Type::Byte && t.type != nbt::Type::Short && t.type != nbt::Type::Int) continue;
     orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
@@ -1227,6 +1317,31 @@ void dropFacing(const Cell &cell) {
 }
 
 // Posts the structure's states for the block just placed at `cell`. Doors are two blocks: the cell above is posted too.
+// The structure's states for `bs`, turned with the view, into `job`. True for the upper half of a door.
+bool fillWants(const BlockState &bs, const View &view, OrientJob &job) {
+  bool upper = false;
+  for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
+    const nbt::Tag &t = bs.states.items[i];
+    const std::string &key = bs.states.keys[i];
+    if (t.type == nbt::Type::Byte || t.type == nbt::Type::Short || t.type == nbt::Type::Int) {
+      orient::StateValue v{static_cast<int>(t.i), {}, false};
+      orient::transformState(bs.name, key, v, view.rotation, view.mirror);
+      job.want.push_back({key, {}, v.i, false});
+      job.desc += fmt::format("{}{}={}", job.desc.empty() ? "" : ",", key, v.i);
+      if (key == "upper_block_bit") upper = v.i != 0;
+    } else if (t.type == nbt::Type::String) {
+      orient::StateValue v{0, t.s, true};
+      orient::transformState(bs.name, key, v, view.rotation, view.mirror);
+      job.want.push_back({key, v.s, 0, true});
+      job.desc += fmt::format("{}{}={}", job.desc.empty() ? "" : ",", key, v.s);
+    } else {
+      job.unsupported += (job.unsupported.empty() ? "" : ",") + key;
+      job.desc += fmt::format("{}{}=?", job.desc.empty() ? "" : ",", key);
+    }
+  }
+  return upper;
+}
+
 void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
   if (!gSetBlock || !gMakeCtx || !gStateByName || !gServerTickOrig.load(std::memory_order_acquire)) return;
   const Structure &st = *ctx.h.structure;
@@ -1235,26 +1350,7 @@ void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
   const BlockState &bs = st.palette[idx];
   if (bs.states.items.empty()) return;
   OrientJob job{{cell[0], cell[1], cell[2]}, 0, bs.name, {}, {}, {}, 0};
-  bool upper = false;
-  for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
-    const nbt::Tag &t = bs.states.items[i];
-    const std::string &key = bs.states.keys[i];
-    if (t.type == nbt::Type::Byte || t.type == nbt::Type::Short || t.type == nbt::Type::Int) {
-      orient::StateValue v{static_cast<int>(t.i), {}, false};
-      orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
-      job.want.push_back({key, {}, v.i, false});
-      job.desc += fmt::format("{}{}={}", job.desc.empty() ? "" : ",", key, v.i);
-      if (key == "upper_block_bit") upper = v.i != 0;
-    } else if (t.type == nbt::Type::String) {
-      orient::StateValue v{0, t.s, true};
-      orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
-      job.want.push_back({key, v.s, 0, true});
-      job.desc += fmt::format("{}{}={}", job.desc.empty() ? "" : ",", key, v.s);
-    } else {
-      job.unsupported += (job.unsupported.empty() ? "" : ",") + key;
-      job.desc += fmt::format("{}{}=?", job.desc.empty() ? "" : ",", key);
-    }
-  }
+  const bool upper = fillWants(bs, ctx.h.view, job);
   if (hasBlockEntity(shortName(bs.name))) {
     if (nativeFace(ctx, cell) < 0) {
       FacingJob facing;
@@ -1282,13 +1378,149 @@ void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
   }
 }
 
+
+// Paste: the whole shown structure set straight into the world by the in-process server, like /setblock for every
+// block. Only a local world has that server, and only creative mode may use it. Spread over ticks so the game keeps up.
+struct Paste {
+  hologram::Snapshot h;
+  std::array<int, 3> size{};
+  int64_t next = 0, total = 0;
+  int set = 0, same = 0, failed = 0, stateErrors = 0;
+  bool active = false;
+};
+Paste gPaste;  // server thread only
+constexpr int kPastePerTick = 512;
+
+void pasteOne(void *source, const Cell &cell) {
+  const int32_t idx = expectedAt(*gPaste.h.structure, gPaste.h.origin, gPaste.h.view, cell);
+  if (idx < 0) return;
+  const BlockState &bs = gPaste.h.structure->palette[idx];
+  const void *type = blockTypeOf(bs.name);
+  void *base = type ? const_cast<void *>(defaultBlock(type)) : nullptr;
+  if (!base) {
+    ++gPaste.failed;
+    return;
+  }
+  // The pointer as the type's permutation table holds it (tag byte included), which is what the chunk palette compares.
+  uintptr_t raw = reinterpret_cast<uintptr_t>(base);
+  OrientJob job{};
+  fillWants(bs, gPaste.h.view, job);
+  if (const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported); perm.error.empty()) {
+    raw = perm.raw;
+  } else {
+    if (++gPaste.stateErrors <= 20)
+      trace("EasyPlace paste: {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
+    if (const Permutation plain = permutationFor(base, untag(type), {}, {}); plain.error.empty()) raw = plain.raw;
+  }
+  const BlockPos pos{cell[0], cell[1], cell[2]};
+  if (reinterpret_cast<uintptr_t>(gGetBlock(source, pos)) == raw) {
+    ++gPaste.same;
+    return;
+  }
+  uintptr_t vtable = 0, slot = 0;
+  if (!readPtr(source, vtable) || !vtable || !readPtr(reinterpret_cast<void *>(vtable + off::BlockSource_vtSetBlock), slot) ||
+      slot != untag(reinterpret_cast<void *>(gSetBlock))) {
+    ++gPaste.failed;
+    return;
+  }
+  const BlockChangeContext ctx = gMakeCtx(0);
+  if (reinterpret_cast<SetBlockFn>(slot)(source, &pos, reinterpret_cast<void *>(raw), 3, nullptr, &ctx)) {
+    ++gPaste.set;
+    hologram::checkPlaced(cell[0], cell[1], cell[2]);
+  } else {
+    ++gPaste.failed;
+  }
+}
+
+void runPaste(void *serverPlayer) {
+  if (gPasteWanted.exchange(false, std::memory_order_acq_rel)) {
+    if (gPaste.active) return say("Paste already running");
+    if (!gSetBlock || !gMakeCtx || !gGetBlock) return say("Paste is not available on this game version");
+    if (!creativeMode(serverPlayer)) return say("Paste needs creative mode");
+    gPaste = {};
+    gPaste.h = hologram::snapshot();
+    if (!gPaste.h.structure) return say("Load a structure first");
+    gPaste.size = viewSize(*gPaste.h.structure, gPaste.h.view);
+    gPaste.total = static_cast<int64_t>(gPaste.size[0]) * gPaste.size[1] * gPaste.size[2];
+    gPaste.active = true;
+    trace("EasyPlace: paste {} cells at {} {} {}", gPaste.total, gPaste.h.origin[0], gPaste.h.origin[1], gPaste.h.origin[2]);
+    say("Pasting...");
+  }
+  if (!gPaste.active) return;
+  const Fields &f = fields(serverPlayer);
+  void *dimension = f.dimension >= 0 ? at<void *>(serverPlayer, f.dimension) : nullptr;
+  void *source = dimension && f.blockSource >= 0 ? at<void *>(dimension, f.blockSource) : nullptr;
+  if (!source) return;
+  const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
+  for (int n = 0; n < kPastePerTick && gPaste.next < gPaste.total; ++n, ++gPaste.next) {
+    // Bottom layer first, so blocks that need support (torches, rails) find it.
+    const int64_t i = gPaste.next;
+    const Cell c{gPaste.h.origin[0] + static_cast<int>(i % sx), gPaste.h.origin[1] + static_cast<int>(i / (sx * sz)),
+                 gPaste.h.origin[2] + static_cast<int>((i / sx) % sz)};
+    pasteOne(source, c);
+  }
+  if (gPaste.next < gPaste.total) return;
+  gPaste.active = false;
+  trace("EasyPlace: paste done: {} set, {} already right, {} failed, {} without their states", gPaste.set, gPaste.same,
+        gPaste.failed, gPaste.stateErrors);
+  say(gPaste.failed ? fmt::format("Pasted {} blocks, {} failed (unloaded chunks?)", gPaste.set, gPaste.failed)
+                    : fmt::format("Pasted {} blocks", gPaste.set));
+  gPaste.h = {};
+}
+
+// Printer: holding the place button fills the nearest ghost blocks in reach whose block the player holds or has in the
+// hotbar, wherever the crosshair points. Each repeat of the button places one block, so it goes at the game's own pace.
+bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag) {
+  const Structure &st = *ctx.h.structure;
+  constexpr float kReach = 4.5f;
+  constexpr int r = 5;
+  const Cell center{static_cast<int>(std::floor(ctx.eye.x)), static_cast<int>(std::floor(ctx.eye.y)),
+                    static_cast<int>(std::floor(ctx.eye.z))};
+  const void *held = gHandItem(ctx.player, hand);
+  const bool autoSelect = hand == 0 && gAutoSelect.load(std::memory_order_relaxed);
+  std::unordered_map<int32_t, bool> usable;  // palette index -> held or in the hotbar
+  std::vector<std::pair<float, Cell>> spots;
+  for (int y = -r; y <= r; ++y)
+    for (int z = -r; z <= r; ++z)
+      for (int x = -r; x <= r; ++x) {
+        const Cell c{center[0] + x, center[1] + y, center[2] + z};
+        const float dx = c[0] + 0.5f - ctx.eye.x, dy = c[1] + 0.5f - ctx.eye.y, dz = c[2] + 0.5f - ctx.eye.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > kReach * kReach) continue;
+        const int32_t idx = expectedAt(st, ctx.h.origin, ctx.h.view, c);
+        if (idx < 0) continue;
+        auto [it, fresh] = usable.try_emplace(idx, false);
+        if (fresh) {
+          const Wanted w = wantedFor(st.palette[idx].name);
+          it->second = w.type && (stackMatches(held, w) || (autoSelect && hotbarSlotWith(ctx.player, w) >= 0));
+        }
+        if (!it->second || !ctx.world.isAir(c) || wantsLiquid(ctx, c)) continue;
+        // The player's own feet and head: a block there would be refused.
+        if (c[0] == center[0] && c[2] == center[2] && (c[1] == center[1] || c[1] == center[1] - 1)) continue;
+        spots.emplace_back(d2, c);
+      }
+  std::sort(spots.begin(), spots.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+  for (size_t i = 0; i < spots.size() && i < 4; ++i) {
+    const Cell &target = spots[i].second;
+    if (!holdingRight(ctx, target, hand)) continue;
+    const bool facing = postFacing(ctx, target);
+    const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeFace(ctx, target));
+    if (placed) {
+      trace("EasyPlace print: placed at {} {} {}", target[0], target[1], target[2]);
+      hologram::checkPlaced(target[0], target[1], target[2]);
+      queueOrient(ctx, target);
+      afterPlace(ctx, true);
+      return true;
+    }
+    if (facing) dropFacing(target);
+  }
+  return false;
+}
+
 bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag);
 
 // Every placement (vanilla or Easy Place) tells the hologram which spot to recheck, so it never polls the world.
-// Also the only place that ever sees a real GameMode*, so Auto Place (which has no click of its own to
-// borrow one from) caches it here for its own use on the server tick.
 bool buildBlockDetour(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag) {
-  if (gm) gLastGameMode.store(gm, std::memory_order_release);
   const bool placed = buildBlockInner(gm, pos, face, hand, flag);
   if (placed && pos && face <= 5) {
     hologram::checkPlaced(pos->x + kFaceDir[face][0], pos->y + kFaceDir[face][1], pos->z + kFaceDir[face][2]);
@@ -1301,11 +1533,19 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
   BuildBlockFn orig;
   while (!(orig = gBuildOrig.load(std::memory_order_acquire))) std::this_thread::yield();
   if (tInside) return orig(gm, pos, face, hand, flag);
+  if (std::function<void(const std::string &)> capture; gm && takeCapture(capture)) {
+    const void *stack = gHandItem(at<void *>(gm, off::GameMode_player), 0);
+    capture(stack && stackHasItem(stack) ? itemName(itemOf(stack)) : std::string());
+    return false;
+  }
   Context ctx;
-  if (!gEnabled.load(std::memory_order_relaxed) || !gm || !pos || face > 5 || !context(gm, ctx)) {
+  const bool printing = printerActive();
+  if (!(gEnabled.load(std::memory_order_relaxed) || printing) || !gm || !pos || face > 5 || !context(gm, ctx)) {
     trace("EasyPlace build: pass (enabled={} context={})", gEnabled.load(), gm && pos && face <= 5);
     return orig(gm, pos, face, hand, flag);
   }
+  if (printing && printOne(gm, ctx, hand, flag)) return true;
+  if (!gEnabled.load(std::memory_order_relaxed)) return orig(gm, pos, face, hand, flag);
   trace("EasyPlace build: clicked {} {} {} face {} cam {:.1f} {:.1f} {:.1f} dir {:.2f} {:.2f} {:.2f}", pos->x, pos->y,
         pos->z, face, ctx.eye.x, ctx.eye.y, ctx.eye.z, ctx.dir.x, ctx.dir.y, ctx.dir.z);
 
@@ -1357,10 +1597,13 @@ bool useItemDetour(void *gm, void *stack, uint32_t flag) {
   while (!(orig = gUseOrig.load(std::memory_order_acquire))) std::this_thread::yield();
   if (tInside) return orig(gm, stack, flag);
   Context ctx;
-  if (!gEnabled.load(std::memory_order_relaxed) || !gm || !context(gm, ctx)) {
+  const bool printing = printerActive();
+  if (!(gEnabled.load(std::memory_order_relaxed) || printing) || !gm || !context(gm, ctx)) {
     trace("EasyPlace air: pass (enabled={})", gEnabled.load());
     return orig(gm, stack, flag);
   }
+  if (printing && printOne(gm, ctx, 0, false)) return true;
+  if (!gEnabled.load(std::memory_order_relaxed)) return orig(gm, stack, flag);
   Cell target;
   if (!findTarget(ctx.h, ctx.world, ctx.eye, ctx.dir, nullptr, target)) {
     trace("EasyPlace air: no ghost block within reach (cam {:.1f} {:.1f} {:.1f} dir {:.2f} {:.2f} {:.2f})",
@@ -1566,8 +1809,30 @@ void uninstall() {
 
 void setEnabled(bool enabled) { gEnabled = enabled; }
 void setAirPlace(bool on) { gAirPlace = on; }
+void captureHeldOnce(std::function<void(const std::string &)> done) {
+  std::lock_guard lock(gCaptureMu);
+  gCapture = std::move(done);
+}
+
 void setAutoSelect(bool on) { gAutoSelect = on; }
-void setAutoPlace(bool on) { gAutoPlace = on; }
-void setAutoPlaceSpeed(int blocksPerTick) { gAutoPlaceSpeed = std::max(1, blocksPerTick); }
+const void *blockWithStates(const BlockState &bs, const View &view) {
+  if (!gLookup || !gRegistry) return nullptr;
+  const void *type = blockTypeOf(bs.name);
+  void *base = type ? const_cast<void *>(defaultBlock(type)) : nullptr;
+  if (!base || bs.states.items.empty() || !gStateByName) return base;
+  OrientJob job{};
+  fillWants(bs, view, job);
+  const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported);
+  if (!perm.error.empty()) {
+    trace("EasyPlace: hologram {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
+    return base;
+  }
+  return reinterpret_cast<const void *>(perm.raw);
+}
+
+void setPrinter(bool on) { gPrinter = on; }
+void setPrinterOnServers(bool on) { gPrinterServers = on; }
+void paste() { gPasteWanted = true; }
+bool inLocalWorld() { return localWorld(); }
 
 }  // namespace bestructural::easyplace
