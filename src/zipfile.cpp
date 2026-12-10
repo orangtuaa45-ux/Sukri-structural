@@ -5,6 +5,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -152,26 +153,15 @@ bool ZipArchive::read(const std::string &name, std::vector<uint8_t> &out, size_t
   return ok;
 }
 
-// A path counts as an apk if its filename ends in ".apk" (normal install) or ".apk.levi"
-// (LeviLauncher-Android renames extracted base/split apks this way, e.g. "base.apk.levi",
-// so filesystem::path::extension() alone -- which only sees the last dot -- misses them,
-// and the whole atlas build silently finds zero candidates and never runs).
-bool looksLikeApk(const std::filesystem::path &p) {
-  const std::string name = p.filename().string();
-  auto endsWith = [&](const char *suffix) {
-    const size_t len = std::strlen(suffix);
-    return name.size() >= len && name.compare(name.size() - len, len, suffix) == 0;
-  };
-  return endsWith(".apk") || endsWith(".apk.levi");
-}
-
 std::vector<std::string> gameArchiveCandidates() {
   namespace fs = std::filesystem;
+  // Lets tools/panel_preview.cpp point the skin at a stand-in archive on a desktop, where there is no running game.
+  if (const char *fake = std::getenv("BEMATICA_GAME_APK"); fake && *fake) return {fake};
   std::set<std::string> seen;
   std::vector<std::string> out;
   auto add = [&](const fs::path &p) {
     std::error_code ec;
-    if (looksLikeApk(p) && fs::is_regular_file(p, ec) && seen.insert(p.string()).second) out.push_back(p.string());
+    if (p.extension() == ".apk" && fs::is_regular_file(p, ec) && seen.insert(p.string()).second) out.push_back(p.string());
   };
   std::ifstream maps("/proc/self/maps");
   for (std::string line; std::getline(maps, line);) {
@@ -191,14 +181,6 @@ std::vector<std::string> gameArchiveCandidates() {
   for (const std::string &apk : std::vector<std::string>(out)) {
     std::error_code ec;
     for (const auto &e : fs::directory_iterator(fs::path(apk).parent_path(), ec)) add(e.path());
-  }
-  // LeviLauncher also keeps split apks (also *.apk.levi) in a sibling "splits/" folder
-  // next to base.apk.levi -- scan that too since it is not a sibling of libminecraftpe.so.
-  for (const std::string &apk : std::vector<std::string>(out)) {
-    std::error_code ec;
-    const fs::path splitsDir = fs::path(apk).parent_path() / "splits";
-    if (fs::is_directory(splitsDir, ec))
-      for (const auto &e : fs::directory_iterator(splitsDir, ec)) add(e.path());
   }
   return out;
 }
