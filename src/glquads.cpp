@@ -1,5 +1,6 @@
 #include "glquads.hpp"
 
+#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
 #include <cmath>
@@ -8,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
+#include <set>
+#include <string>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -54,8 +57,7 @@ in vec2 vUv;
 in vec4 vColor;
 out vec4 outColor;
 void main() {
-  if (vUv.x < 0.0) { outColor = vec4(vColor.rgb, uAlpha); return; }
-  vec4 t = texture(uAtlas, vUv);
+  vec4 t = vUv.x < 0.0 ? vec4(1.0) : texture(uAtlas, vUv);
   if (t.a < 0.05) discard;
   outColor = vec4(t.rgb * vColor.rgb, t.a * uAlpha);
 }
@@ -259,7 +261,10 @@ GLint viewProjLocation(GLuint program, bool log) {
     GLenum type = 0;
     glGetActiveUniform(program, static_cast<GLuint>(i), sizeof(name) - 1, &len, &size, &type, name);
     if (log) info("BE-Structural: Atlas GL program %u uniform %d: %s (type %#x, size %d)", program, i, name, type, size);
-    if (type == GL_FLOAT_MAT4 && strcasestr(name, "WORLDVIEWPROJ")) found = glGetUniformLocation(program, name);
+    // Older games name it WORLDVIEWPROJ; RenderDragon (1.26) shaders use bgfx's u_viewProj (camera-relative too).
+    if (type == GL_FLOAT_MAT4 && (strcasestr(name, "WORLDVIEWPROJ") ||
+                                  (strcasestr(name, "viewproj") && !strcasestr(name, "model") && !strcasestr(name, "inv"))))
+      found = glGetUniformLocation(program, name);
   }
   return found;
 }
@@ -276,6 +281,13 @@ bool usable(const float m[16]) {
 }  // namespace
 
 void snapshotViewProjections() {
+  static bool contextLogged = false;
+  if (!contextLogged) {  // no context here means the game renders with Vulkan, where none of the GL path can work
+    contextLogged = true;
+    const auto str = [](GLenum e) { const GLubyte *v = glGetString(e); return v ? reinterpret_cast<const char *>(v) : "none"; };
+    info("BE-Structural: Atlas GL hook thread: EGL context %p, GL %s, renderer %s", eglGetCurrentContext(), str(GL_VERSION),
+         str(GL_RENDERER));
+  }
   if (gCandidates.empty() || ++gSnapshots % 600 == 0) {
     gCandidates.clear();
     GLint linked = 0;
@@ -285,6 +297,25 @@ void snapshotViewProjections() {
       if (!linked) continue;
       const GLint loc = viewProjLocation(id, false);
       if (loc >= 0) gCandidates.push_back({id, loc, {}});
+    }
+    static bool listed = false;
+    if (gCandidates.empty() && !listed) {  // say what the game's shaders do have, once
+      listed = true;
+      std::set<std::string> names;
+      for (GLuint id = 1; id < 2048 && names.size() < 40; ++id) {
+        if (!glIsProgram(id)) continue;
+        GLint count = 0;
+        glGetProgramiv(id, GL_ACTIVE_UNIFORMS, &count);
+        for (GLint i = 0; i < count; ++i) {
+          char name[128]{};
+          GLsizei len = 0;
+          GLint size = 0;
+          GLenum type = 0;
+          glGetActiveUniform(id, static_cast<GLuint>(i), sizeof(name) - 1, &len, &size, &type, name);
+          if (type == GL_FLOAT_MAT4) names.insert(name);
+        }
+      }
+      for (const std::string &n : names) info("BE-Structural: Atlas GL game mat4 uniform: %s", n.c_str());
     }
   }
   for (Candidate &c : gCandidates) glGetUniformfv(c.program, c.location, c.before);
