@@ -10,6 +10,8 @@
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
 #include <fmt/format.h>
+
+#include <GLES3/gl3.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -97,6 +99,11 @@ void rebuildLocked() {
 }
 
 void submit(void *screenContext, void *tess, void *material) {
+  // Force alpha blending ourselves: the borrowed selection-overlay material's own blend state isn't
+  // guaranteed at this hook (some engine paths leave it opaque), which is why the box fallback could
+  // render fully solid white instead of translucent.
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   char scratch[0x58]{};  // the game writes per-draw state here
   gRenderMesh(screenContext, tess, material, scratch);
 }
