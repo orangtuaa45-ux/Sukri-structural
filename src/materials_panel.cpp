@@ -600,8 +600,8 @@ void MaterialsPanel::redrawLocked() {
     if (bx_ < 0) bx_ = px_ - bs_ - pad * 2, by_ = py_;
     bx_ = std::clamp(bx_, 0.0f, sw - bs_);
     by_ = std::clamp(by_, 0.0f, sh - bs_);
-    // A smooth circle: slightly see-through charcoal, mint ring and cube while the panel is open.
-    const std::string badge = icons::badge(Icon::Box, static_cast<int>(bs_), 0xE618191C, open_ ? kAccent : kBorder,
+    // A smooth circle: slightly see-through charcoal, mint ring and a drag-arrows icon while the panel is open.
+    const std::string badge = icons::badge(Icon::Move, static_cast<int>(bs_), 0xE618191C, open_ ? kAccent : kBorder,
                                            open_ ? kAccent : kText);
     if (!badge.empty())
       cmds.push_back({.type = mm::DrawCommandType::Image, .x = std::round(bx_), .y = std::round(by_), .w = bs_, .h = bs_,
