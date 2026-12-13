@@ -223,6 +223,7 @@ private:
       skin::setEnabled(mcStyleOn_);
       panel_.restyle();
       saveSettingsLocked();
+      publishLocked();  // toggle widgets update themselves on tap; force the real state back in
       return;
     } else if (key == "textured") {
       texturedOn_ = value == "true" || value == "1";
@@ -237,16 +238,19 @@ private:
       easyplace::setEnabled(easyPlaceOn_);
       saveSettingsLocked();
       syncLayerLocked();
+      publishLocked();
       return;
     } else if (key == "printer") {
       printerOn_ = value == "true" || value == "1";
       easyplace::setPrinter(printerOn_);
       saveSettingsLocked();
+      publishLocked();
       return;
     } else if (key == "printer_servers") {
       printerServersOn_ = value == "true" || value == "1";
       easyplace::setPrinterOnServers(printerServersOn_);
       saveSettingsLocked();
+      publishLocked();
       return;
     } else if (key == "paste") {
       if (loadedName_.empty()) return panel_.toast("Load a structure first");
@@ -257,11 +261,13 @@ private:
       autoSelectOn_ = value == "true" || value == "1";
       easyplace::setAutoSelect(autoSelectOn_);
       saveSettingsLocked();
+      publishLocked();
       return;
     } else if (key == "airplace") {
       airPlaceOn_ = value == "true" || value == "1";
       easyplace::setAirPlace(airPlaceOn_);
       saveSettingsLocked();
+      publishLocked();
       return;
     } else if (key == "lock") {
       locked_ = value == "true" || value == "1";
