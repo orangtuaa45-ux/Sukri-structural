@@ -694,7 +694,12 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   }
   // The game's own block models near the camera (BlockTessellator). Also when our GL path cannot draw: on 1.26
   // (RenderDragon) this hook has no GL context, so the atlas path never draws there.
-  if (!drewTextured && textured::enabled()) {
+  // This path's alpha depends on resolving the engine's own tint-colour slot (ScreenContext_colorHolder);
+  // when that resolution is unreliable for a build, forcing alpha here silently no-ops and the block
+  // renders fully opaque regardless of the opacity setting. Skip it below full opacity so the setting
+  // always has a visible effect (falls through to the box path instead, which blends correctly).
+  const bool opaqueEnough = gAlpha.load(std::memory_order_relaxed) >= 0.95f;
+  if (!drewTextured && textured::enabled() && opaqueEnough) {
     std::shared_ptr<const Structure> structure;
     View view;
     {
