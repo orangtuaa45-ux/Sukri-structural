@@ -607,13 +607,13 @@ void runMoveJob(void *serverPlayer) {
   };
   InventoryView sv;
   if (className(serverPlayer) != "ServerPlayer" || !inventoryView(serverPlayer, sv)) {  // not ours: wait for the next tick
-    if (std::chrono::steady_clock::now() - gMove.posted > std::chrono::seconds(2)) gMove.state.store(0, std::memory_order_release);
+    if (std::chrono::steady_clock::now() - gMove.posted > std::chrono::seconds(1)) gMove.state.store(0, std::memory_order_release);
     return;
   }
   for (int slot = 0; slot < 36; ++slot)
     if ((gMove.check >> slot & 1) && slotType(sv, slot) != gMove.snapshot[slot]) {
       // Another player's inventory, or ours changed since the tap: a job left posted would block every later auto-pick.
-      if (std::chrono::steady_clock::now() - gMove.posted < std::chrono::seconds(1)) return;
+      if (std::chrono::steady_clock::now() - gMove.posted < std::chrono::milliseconds(500)) return;
       trace("EasyPlace: auto-pick {} -> dropped (slot {}: client item {:#x}, server item {:#x}; source slots {:#x})",
             shortName(gMove.w.label()), slot, gMove.snapshot[slot], slotType(sv, slot), gMove.check);
       gMove.state.store(0, std::memory_order_release);
