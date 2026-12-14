@@ -728,7 +728,8 @@ private:
                     .description = "Light blue edges on every ghost block.", .type = T::Toggle, .defaultValue = "true",
                     .currentValue = outlinesOn_ ? "true" : "false", .hasCurrentValue = true});
       schema.node(N{.id = "fill", .key = "fill", .category = "main", .title = "Tinted fill",
-                    .description = "Coloured see-through faces. Turn off for outlines only.", .type = T::Toggle,
+                    .description = "The coloured see-through faces of each ghost block, between its Block outlines. "
+                                    "Turn off to keep just the edges, with no fill inside them.", .type = T::Toggle,
                     .defaultValue = "true", .currentValue = fillOn_ ? "true" : "false", .hasCurrentValue = true});
       if (!loadedName_.empty()) addPlacementNodes(schema);
     }
