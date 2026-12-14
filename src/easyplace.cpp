@@ -1544,7 +1544,13 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
     trace("EasyPlace build: pass (enabled={} context={})", gEnabled.load(), gm && pos && face <= 5);
     return orig(gm, pos, face, hand, flag);
   }
-  if (printing && printOne(gm, ctx, hand, flag)) return true;
+  // Printer held: either it fills a ghost, or we still swallow the tap. Falling through here would
+  // let the game's own placement run with whatever real block is in hand, landing wherever the player
+  // is aiming -- not what holding Printer means when nothing nearby could actually be filled.
+  if (printing) {
+    printOne(gm, ctx, hand, flag);
+    return true;
+  }
   if (!gEnabled.load(std::memory_order_relaxed)) return orig(gm, pos, face, hand, flag);
   trace("EasyPlace build: clicked {} {} {} face {} cam {:.1f} {:.1f} {:.1f} dir {:.2f} {:.2f} {:.2f}", pos->x, pos->y,
         pos->z, face, ctx.eye.x, ctx.eye.y, ctx.eye.z, ctx.dir.x, ctx.dir.y, ctx.dir.z);
@@ -1602,7 +1608,11 @@ bool useItemDetour(void *gm, void *stack, uint32_t flag) {
     trace("EasyPlace air: pass (enabled={})", gEnabled.load());
     return orig(gm, stack, flag);
   }
-  if (printing && printOne(gm, ctx, 0, false)) return true;
+  // Same as the build-block hook: swallow the tap while Printer is held, win or lose.
+  if (printing) {
+    printOne(gm, ctx, 0, false);
+    return true;
+  }
   if (!gEnabled.load(std::memory_order_relaxed)) return orig(gm, stack, flag);
   Cell target;
   if (!findTarget(ctx.h, ctx.world, ctx.eye, ctx.dir, nullptr, target)) {
