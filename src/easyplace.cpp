@@ -1263,12 +1263,14 @@ int nativeFace(const Context &ctx, const Cell &target) {
   const BlockState &bs = st.palette[idx];
   for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
     const nbt::Tag &t = bs.states.items[i];
-    if (bs.states.keys[i] != "facing_direction" ||
+    const std::string &key = bs.states.keys[i];
+    if ((key != "facing_direction" && key != "direction") ||
         (t.type != nbt::Type::Byte && t.type != nbt::Type::Short && t.type != nbt::Type::Int))
       continue;
     orient::StateValue v{static_cast<int>(t.i), {}, false};
-    orient::transformState(bs.name, bs.states.keys[i], v, ctx.h.view.rotation, ctx.h.view.mirror);
-    return orient::clickFace(bs.name, bs.states.keys[i], v);
+    orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
+    const int face = orient::clickFace(bs.name, key, v);
+    if (face >= 0) return face;  // "direction" also covers beds/bells/etc, which clickFace doesn't resolve a face for
   }
   return -1;
 }
