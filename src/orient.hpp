@@ -163,8 +163,16 @@ inline int clickFace(std::string_view block, std::string_view key, const StateVa
   constexpr std::string_view prefix = "minecraft:";
   if (block.substr(0, prefix.size()) == prefix) block.remove_prefix(prefix.size());
   if (key.substr(0, prefix.size()) == prefix) key.remove_prefix(prefix.size());
-  if (key != "facing_direction" || v.isText || v.i < 2 || v.i > 5) return -1;
-  if (endsWith(block, "wall_sign") || endsWith(block, "wall_banner") || block == "skull") return v.i;
+  if (key == "facing_direction" && !v.isText && v.i >= 2 && v.i <= 5 &&
+      (endsWith(block, "wall_sign") || endsWith(block, "wall_banner") || block == "skull"))
+    return v.i;
+  // A trapdoor's "direction" state (already turned to its post-rotation raw value by transformState) names
+  // which horizontal side it is attached to -- the exact face the player needs to click. Raw trapdoor values
+  // are {E, W, S, N} (see transformState); kFaceDir's face indices are north=2, south=3, west=4, east=5.
+  if (key == "direction" && !v.isText && endsWith(block, "trapdoor")) {
+    static constexpr int kFaceFromRaw[4] = {5, 4, 3, 2};  // raw E,W,S,N -> face east,west,south,north
+    if (v.i >= 0 && v.i < 4) return kFaceFromRaw[v.i];
+  }
   return -1;
 }
 
